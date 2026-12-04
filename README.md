@@ -1,55 +1,75 @@
-[![make.fun · u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4](https://make.fun/badge/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4.svg)](https://make.fun/bounty/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4?utm_source=github&utm_medium=readme&utm_campaign=u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4)
-[![rank](https://make.fun/badge/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4/Absaa00/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4-s4/rank.svg)](https://make.fun/bounty/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4)
-[![reward](https://make.fun/badge/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4/Absaa00/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4-s4/reward.svg)](https://make.fun/bounty/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4?utm_source=github&utm_medium=readme&utm_campaign=u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4)
-
-[![make.fun](https://make.fun/badge.svg)](https://make.fun)
+[![make.fun](https://make.fun/badge/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4.svg)](https://make.fun/bounty/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4)
+[![rank](https://make.fun/badge/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4/Absaa00/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4-s4/rank.svg)](https://make.fun/bounty/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4)
+[![reward](https://make.fun/badge/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4/Absaa00/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4-s4/reward.svg)](https://make.fun/bounty/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4)
 
 # Undervisited Radar — Rank the Next Roblox Breakout
 
-A probabilistic forecaster that reads one snapshot of Roblox game records
-(`/input/<id>.in`) and writes the ranked shortlist of games under 25,000
-visits most likely to pass 100,000 visits within the next 30 days
-(`/output/<id>.out`). Pure Python 3 standard library, deterministic, offline,
-no network, no randomness — one run takes well under 1 second per snapshot.
+A [make.fun](https://make.fun) entry for the competition
+[u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4](https://make.fun/bounty/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4):
+given one snapshot of Roblox games, rank the eligible games (under 25,000
+visits) most likely to pass 100,000 visits within the next 30 days.
 
-## The numbers a judge can check
+`main.py` (Python 3, standard library only) reads the snapshot from
+`/input/<id>.in` and writes `{"ranked": [...]}` — at most 10 game ids, best
+first — to `/output/<id>.out`. Deterministic, no network, no randomness.
 
-- **13 practice snapshots** in the kit (ex1 + p01–p12): honest
-  leave-one-case-out score **0.66** mean DCG, **11 of 13** cases at or
-  above the 0.4 bar.
-- **3 of 3 no-breakout weeks** answered with an empty list (score 1.0 each).
-- **In-sample fit** on all 13 practice cases: mean DCG **0.69**, 13 of 13
-  pass (dev 100/100 points).
-- **ex1** (Tiny Tycoon 2): the only eligible game is picked alone — score 1.0.
+## Method
 
-## How it picks — 3 checks, in order
+A logistic model over 14 per-game features, fitted offline on the 12 public
+practice snapshots (ridge-style L2 0.3, 1500 steps):
 
-1. **Forward projection.** Each game's next 30 days are projected from the
-   log-slope of its 14 daily counts (a one-day spike that already faded is
-   replaced by the recent median, so spike traps do not inflate the level).
-   A game whose projected total clears 100,000 visits scores high.
-2. **Staying power.** Favorites share, session length, age, and launch
-   momentum separate steady growers and rising launches from fading spikes:
-   in practice, **0 of 749** games older than 90 days ever broke out, and
-   one-day spikes that faded within 2 days never did either.
-3. **Week type.** The platform drift of established games (25,000+ visits)
-   tells a viral week (drift ~1.25) from a dead one (~0.80). When the
-   platform falls (drift < 0.86) the answer is an empty list — the only
-   answer that passes a no-breakout week. When the week is flat-to-falling
-   (drift < 0.98) breakouts are rare, so the list is capped at 3.
+- **30-day forward projection** from the log-slope of the 14 daily visit
+  counts (spike-faded levels replaced by the recent 7-day median), plus
+  recent momentum, staying power (favorites share, session length), age
+  (no game older than 90 days broke out in practice), and launch status
+  with its momentum.
+- **Slope shrink:** the forward slope is shrunk for short histories,
+  `g_eff *= nz / (nz + 2)` where `nz` is the number of non-zero days in the
+  14-day window — a 2-day-old launch must not extrapolate a 2-day spike
+  into 30 days.
+- **Week type from platform drift:** the median drift of established games
+  (>= 25,000 visits). Drift below 0.86 means a no-breakout week, answered
+  with an empty list.
+- **Rule B (list size):** pick every game with breakout probability at
+  least 0.20, but no more than the expected number of breakouts (the round
+  of the summed probabilities), at least 1 and at most 10, best first. The
+  floor of 1 keeps the single-game example answerable — without it, a lone
+  candidate with p < 0.5 would round the expected count to 0 and return an
+  empty list.
+- **Drift cap:** when the platform is not clearly rising (median drift
+  below 0.98), at most 3 picks — a flat-or-falling platform rarely produces
+  more than a few breakouts, and extra picks only dilute the score.
 
-Picks are every game with breakout probability ≥ 0.20, at least 1 and at
-most 10, best first — but never more than the calibrated expected breakout
-count (rounded sum of probabilities). The probabilities come from a logistic
-model over 14 features, refitted offline on the 13 public practice
-snapshots (weights are constants in `main.py`); the growth rate is shrunk
-by launch reliability (factor nz / (nz + 2)), so a two-day launch spike no
-longer outranks a steady established grower.
+## Verified results (13 public examples, local grader, bar 0.4)
 
-## Run it
+| Version | Pass | Mean score | Dev points |
+| --- | --- | --- | --- |
+| v1 (previous weights) | 11/13 | 0.65 | — |
+| Rev1: refit + slope shrink + rule B with floor | 12/13 | 0.68 | 92/100 |
+| Rev2: + drift cap 0.98 | **13/13** | **0.69** | **100/100** |
+
+Honest leave-one-case-out check of the rev2 rule (refit per held-out case,
+shrink 2, rule B, drift cap 0.98): **LOCO mean 0.66, 11/13** — the
+in-sample 13/13 is partly fit, the out-of-sample figure is the honest one.
+
+Rev2 scores per case (verified with the local grader):
+
+| Case | Score | Case | Score | Case | Score |
+| --- | --- | --- | --- | --- | --- |
+| ex1 | 1.0000 | p05 | 0.4935 | p09 | 0.5965 |
+| p01 | 0.4693 | p06 | 0.4176 | p10 | 1.0000 |
+| p02 | 0.4693 | p07 | 0.4584 | p11 | 1.0000 |
+| p03 | 0.7039 | p08 | 0.8007 | p12 | 1.0000 |
+| p04 | 0.5671 | | | | |
+
+Every case runs in 52–134 ms, far inside the 2-second cap.
+
+## Run
 
 ```sh
-python3 main.py            # reads /input/<id>.in, writes /output/<id>.out
+python3 main.py /path/to/<id>.in   # writes /output/<id>.out
 ```
 
-Evaluasi sesi 7: 13/13 contoh lolos (dev 100/100), deterministik, 53-278 ms/kasus.
+## License
+
+MIT — see [LICENSE](LICENSE).

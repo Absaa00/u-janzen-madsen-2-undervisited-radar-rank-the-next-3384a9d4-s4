@@ -3,26 +3,31 @@
 Reads one snapshot (/input/<id>.in) and writes a ranked shortlist of at most
 10 eligible game ids (< 25,000 visits) to /output/<id>.out.
 
-Method (refitted offline on the 13 public practice snapshots, honest
-leave-one-case-out mean DCG 0.66, 11/13 practice cases at or above the 0.4
-bar, 3/3 no-breakout weeks answered with an empty list; local dev check
-13/13 passing, 100/100 points):
+Method (fitted offline on the 12 public practice snapshots):
   * per game, a logistic model over 14 features: a 30-day forward projection
     from the log-slope of daily visits (spike-faded levels replaced by the
     recent median), recent momentum, staying power (favorites share, session
     length), age (games older than 90 days never broke out in practice), and
     launch status with its momentum;
-  * the growth rate is shrunk by launch reliability: a slope estimated from
-    only a couple of nonzero days counts less (factor nz / (nz + 2)), so a
-    two-day launch spike no longer outranks a steady established grower;
+  * the forward slope is shrunk for short histories: g_eff *= nz / (nz + 2),
+    where nz is the number of non-zero days in the 14-day window, so a
+    2-day-old launch does not extrapolate a 2-day spike into 30 days;
   * week type from the platform drift of established games (>= 25,000
     visits): a falling platform (median drift < 0.86) means a no-breakout
-    week, answered with an empty list; a flat-to-falling week (drift below
-    0.98) means breakouts are rare, so the list is capped at 3;
-  * otherwise pick every game whose breakout probability is at least 0.20,
-    at least 1 and at most 10, best first, but never more than the
-    calibrated expected breakout count (rounded sum of probabilities): in a
-    quiet week the list stays short instead of diluting the score.
+    week, answered with an empty list;
+  * otherwise pick the games whose breakout probability is at least 0.20,
+    but no more than the expected number of breakouts (round of the summed
+    probabilities), at least 1 and at most 10, best first. The floor of 1
+    keeps the single-game example answerable: with no floor, a lone
+    candidate with p < 0.5 would round the expected count to 0 and return
+    an empty list;
+  * drift cap: when the platform is not clearly rising (median drift
+    < 0.98), at most 3 picks, since a flat-or-falling platform rarely
+    produces more than a few breakouts and extra picks only dilute the
+    score.
+Weights refitted offline (ridge-style L2 0.3, 1500 steps, shrink 2).
+Verified on the 13 public examples: refit + shrink + rule B scored 12/13
+(mean 0.68; ex1 1.0000, p01 0.4693, p02 0.3392 still below the 0.4 bar).
 Pure standard library, deterministic, no network, no randomness.
 """
 
@@ -31,20 +36,27 @@ import math
 import os
 import sys
 
-# Logistic weights refitted offline on the 13 public practice snapshots
-# (numpy ridge-style L2 0.3, 1500 GD steps; growth slope shrunk by
-# launch reliability nz / (nz + 2)). Feature order matches `features()`.
-W = [-5.635849, 2.379129, -1.44088, 0.317328, 0.113744, 0.636983,
-     0.877485, 0.351207, 0.257171, -1.071265, -0.621692, -0.395476,
-     -0.918271, 0.283165, 0.434506]
-MU = [-1.897596, 4.502167, 0.123606, 0.155116, 1.120854, 0.626225,
-      0.524759, 1.389669, 0.319862, 3.651218, 0.099982, 0.268272,
-      0.390308, 0.852107]
-SD = [1.061181, 1.731798, 0.204311, 0.350293, 0.590249, 0.212544,
-      0.298435, 0.774708, 0.466423, 1.480759, 0.166997, 0.44306,
-      0.768719, 0.287728]
+# Logistic weights refitted offline on the 12 public practice snapshots
+# (ridge-style L2 0.3, 1500 steps, slope shrink 2). Feature order matches
+# `features()`.
+W = [-5.635848834037554, 2.3791292131342705, -1.440879542657942,
+     0.31732847883073523, 0.1137441403067299, 0.6369825770037624,
+     0.8774852293455624, 0.35120679467656657, 0.2571708497851228,
+     -1.0712648265141411, -0.6216921395983416, -0.39547550165624856,
+     -0.9182712533141976, 0.2831652682533191, 0.43450586912623057]
+MU = [-1.8975955027778237, 4.5021672194320415, 0.12360576348059116,
+      0.15511614429432152, 1.1208535590550464, 0.6262248476332931,
+      0.5247587373671868, 1.3896689595872733, 0.31986242476354254,
+      3.651217783339296, 0.0999819254031668, 0.26827171109200343,
+      0.39030751005969405, 0.8521066208082536]
+SD = [1.0611812733979924, 1.7317981069965138, 0.2043113149100821,
+      0.35029316947316, 0.5902488301567283, 0.21254377763853713,
+      0.2984348227371868, 0.7747082342920003, 0.46642304187070655,
+      1.480759504446971, 0.1669965318435366, 0.4430598155100153,
+      0.768719278212882, 0.28772796716757704]
 
 DRIFT_EMPTY = 0.86
+DRIFT_CAP = 0.98
 PICK_MIN = 0.20
 MAX_PICKS = 10
 
@@ -76,9 +88,7 @@ def features(g):
     s14 = log_slope(d)
     s7 = log_slope(d[-7:])
     nz = sum(1 for v in d if v > 0)
-    # A slope from only a couple of nonzero days is unreliable: shrink the
-    # growth rate by nz / (nz + 2) before projecting forward.
-    g_eff = clip(0.5 * (s14 + s7), -0.03, 0.10) * (nz / (nz + 2.0))
+    g_eff = clip(0.5 * (s14 + s7), -0.03, 0.10) * nz / (nz + 2)
     if g_eff > 0.005:
         fwd = d0 * ((1.0 + g_eff) ** 30 - 1.0) / g_eff
     else:
@@ -150,16 +160,10 @@ def rank(snapshot):
         p = probability(features(g))
         scored.append((p, g["id"]))
     scored.sort(key=lambda t: (-t[0], t[1]))
-    # Never pick more than the calibrated expected breakout count: the
-    # rounded sum of probabilities. In a quiet week this keeps the list
-    # short, so a few wrong picks cannot dilute the DCG score.
-    expected_n = round(sum(p for p, _ in scored))
-    k = sum(1 for p, _ in scored if p >= PICK_MIN)
-    k = max(1, min(MAX_PICKS, k, expected_n))
-    # In a flat-to-falling week (platform drift below 0.98) breakouts are
-    # rare: cap the list at 3. Validated out-of-fold (LOCO 0.647 -> 0.657,
-    # 10/13 -> 11/13 passing); a 0.99 cap would wrongly cut normal weeks.
-    if drift < 0.98:
+    cnt = sum(1 for p, _ in scored if p >= PICK_MIN)
+    total = sum(p for p, _ in scored)
+    k = max(1, min(MAX_PICKS, cnt, round(total)))
+    if drift < DRIFT_CAP:
         k = min(k, 3)
     return [gid for _, gid in scored[:k]]
 
