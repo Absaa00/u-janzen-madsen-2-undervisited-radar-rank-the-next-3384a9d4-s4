@@ -1,0 +1,9 @@
+# undervisited-radar s5: keep the repo to source only
+__pycache__/
+*.pyc
+*.pyo
+*.log
+*.tmp
+.DS_Store
+/output/
+/input/
